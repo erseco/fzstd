@@ -137,8 +137,9 @@ const rdic = (dic: Uint8Array, st: DZstdState) => {
     [bt, llt] = rfse(dic, bt, 9);
     st.t = [mlt, olt, llt];
     st.o = new i32([b4(dic, bt), b4(dic, bt + 4), b4(dic, bt + 8)]);
+    if (bt + 12 > dic.length) err(6);
     dic = dic.subarray(bt + 12);
-  }
+  } else if (st.d) err(6);
   const wl = Math.max(dic.length, st.u ? Math.min(st.e, dic.length + st.u) : st.e);
   st.w = new u8(wl);
   st.w.set(dic, wl - dic.length);
@@ -159,7 +160,7 @@ const rzfh = (dat: Uint8Array, w?: Uint8Array | 1): number | DZstdState => {
     // dict bytes
     const db = df == 3 ? 4 : df;
     // dictionary id
-    const di = rb(dat, bt, db);
+    const di = rb(dat, bt, db) >>> 0;
     bt += db;
     // frame size bytes
     const fsb = fcf ? (1 << fcf) : ss;
@@ -174,7 +175,8 @@ const rzfh = (dat: Uint8Array, w?: Uint8Array | 1): number | DZstdState => {
     }
     if (ws > 2145386496) err(1);
     const buf = new u8((w == 1 ? (fss || ws) : w ? 0 : ws) + 12);
-    buf[0] = 1, buf[4] = 4, buf[8] = 8;
+    const ro = new i32(buf.buffer, 0, 3);
+    ro[0] = 1, ro[1] = 4, ro[2] = 8;
     return {
       b: bt + fsb,
       y: 0,
@@ -182,7 +184,7 @@ const rzfh = (dat: Uint8Array, w?: Uint8Array | 1): number | DZstdState => {
       d: di,
       w: (w && w != 1) ? w : buf.subarray(12),
       e: ws,
-      o: new i32(buf.buffer, 0, 3),
+      o: ro,
       u: fss,
       c: cc,
       m: Math.min(131072, ws)
@@ -417,17 +419,20 @@ const b2bl = (b: Uint8Array, s: number) => {
 };
 
 // literal length bits
-const llb = /*#__PURE__ */ new u8((/*#__PURE__ */ new i32([
-  0, 0, 0, 0, 16843009, 50528770, 134678020, 202050057, 269422093
-])).buffer, 0, 36);
+const llb = /*#__PURE__ */ new u8([
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+]);
 
 // literal length baseline
 const llbl = /*#__PURE__ */ b2bl(llb, 0);
 
 // match length bits
-const mlb = /*#__PURE__ */ new u8((/*#__PURE__ */ new i32([
-  0, 0, 0, 0, 0, 0, 0, 0, 16843009, 50528770, 117769220, 185207048, 252579084, 16
-])).buffer, 0, 53);
+const mlb = /*#__PURE__ */ new u8([
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+]);
 
 // match length baseline
 const mlbl = /*#__PURE__ */ b2bl(mlb, 3);
@@ -471,6 +476,7 @@ const rzb = (dat: Uint8Array, st: DZstdState, out?: Uint8Array) => {
     if (bt >= dat.length) return;
     st.b = bt + 1;
     if (out) {
+      if (st.y + sz > out.length) err(0);
       fill(out, dat[bt], st.y, st.y += sz);
       return out;
     }
@@ -480,6 +486,7 @@ const rzb = (dat: Uint8Array, st: DZstdState, out?: Uint8Array) => {
   if (btype == 0) {
     st.b = ebt;
     if (out) {
+      if (st.y + sz > out.length) err(0);
       out.set(dat.subarray(bt, ebt), st.y);
       st.y += sz;
       return out;

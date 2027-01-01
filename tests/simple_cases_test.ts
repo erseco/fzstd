@@ -1,4 +1,4 @@
-import { assertEquals } from "https://deno.land/std@0.103.0/testing/asserts.ts";
+import { deepEqual as assertEquals } from "node:assert/strict";
 import * as fzstd from "../src/index.ts";
 
 Deno.test("Decompression of 'Ok' text", () => {
@@ -154,3 +154,28 @@ Deno.test("Decompression of two frames into an output buffer", () => {
   assertEquals(expected, new TextDecoder().decode(decompressed));
 });
 
+Deno.test("Big-endian length tables and repeat offsets (#26)", () => {
+  const frame = Uint8Array.from(atob("KLUv/SDd5QAAqGFieHl6LXRhaWwtMDEyMzQ1Njc4OQEARQpgAQ=="), (c) => c.charCodeAt(0));
+  const expected = new TextEncoder().encode("ab" + "b".repeat(200) + "xyz-tail-0123456789");
+  assertEquals(expected, fzstd.decompress(frame));
+  const buffer = new Uint8Array(expected.length);
+  assertEquals(buffer, fzstd.decompress(frame, buffer));
+  assertEquals(expected, buffer);
+});
+
+Deno.test("Concatenated dictionary frames with a supplied output buffer", () => {
+  const dictionary = Uint8Array.from({ length: 64 }, (_, i) => (i * 7 + 13) % 256);
+  const frame = new Uint8Array([
+    0x28, 0xB5, 0x2F, 0xFD, 0x64, 0x2C, 0x00, 0x3D, 0x00, 0x00, 0x00, 0x01,
+    0x00, 0x29, 0x83, 0x1A, 0x80, 0x25, 0xEA, 0xEF, 0xB9
+  ]);
+  const input = new Uint8Array(frame.length * 2);
+  input.set(frame); input.set(frame, frame.length);
+  const output = new Uint8Array(600);
+  const expected = Uint8Array.from({ length: 600 }, (_, i) => dictionary[(i % 300) % 64]);
+  const originalDictionary = dictionary.slice();
+  assertEquals(true, fzstd.decompress(input, output, dictionary) === output);
+  assertEquals(expected, output);
+  assertEquals(expected, fzstd.decompress(input, undefined, dictionary));
+  assertEquals(originalDictionary, dictionary);
+});

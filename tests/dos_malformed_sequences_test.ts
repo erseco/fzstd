@@ -1,4 +1,4 @@
-import { assertThrows } from "https://deno.land/std@0.103.0/testing/asserts.ts";
+import { throws as assertThrows } from "node:assert/strict";
 import * as fzstd from "../src/index.ts";
 
 // A 17-byte frame with a compressed block whose sequence section uses RLE-mode

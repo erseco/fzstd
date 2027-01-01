@@ -1,4 +1,4 @@
-import { assertEquals } from "https://deno.land/std@0.103.0/testing/asserts.ts";
+import { deepEqual as assertEquals } from "node:assert/strict";
 import * as fzstd from "../src/index.ts";
 
 // Regression test for an int32 bit-position overflow in the one-shot
