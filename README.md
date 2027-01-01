@@ -1,97 +1,100 @@
-# fzstd
-High performance Zstandard decompression in a pure JavaScript, 8kB package
+# fzstd (maintained fork)
 
-## Usage
+Pure JavaScript Zstandard decompression, including streaming and dictionary support.
+This is a compatible, MIT-licensed fork of [101arrowz/fzstd](https://github.com/101arrowz/fzstd), originally written by Arjun Barrett.
+It integrates upstream correctness fixes while preserving the original synchronous API, ESM, CommonJS, UMD, and TypeScript declarations.
+There are no runtime dependencies.
 
-Import:
-```js
-// I will assume that you use the following for the rest of this guide
-import * as fzstd from 'fzstd';
+[![Tests](https://github.com/erseco/fzstd/actions/workflows/test.yml/badge.svg)](https://github.com/erseco/fzstd/actions/workflows/test.yml)
+
+## Installation
+
+The planned npm package for this fork is `@erseco/fzstd@0.2.0`. After publication:
+
+```sh
+npm install @erseco/fzstd
+# Or keep existing bare imports:
+npm install fzstd@npm:@erseco/fzstd
 ```
 
-If your environment doesn't support ES Modules (e.g. Node.js):
 ```js
-const fzstd = require('fzstd');
+import { decompress, Decompress } from '@erseco/fzstd';
+const compressed = new Uint8Array(await fetch('/data.zst').then(r => r.arrayBuffer()));
+const output = decompress(compressed);
 ```
 
-If you want to load from a CDN in the browser:
-```html
-<!--
-You should use either UNPKG or jsDelivr (i.e. only one of the following)
--->
-<script src="https://unpkg.com/fzstd@0.1.1"></script>
-<script src="https://cdn.jsdelivr.net/npm/fzstd@0.1.1/umd/index.js"></script>
-<!-- Now, the global variable fzstd contains the library -->
+CommonJS: `const { decompress, Decompress } = require('@erseco/fzstd');`
+Deno can import from `npm:@erseco/fzstd`. The built `umd/index.js` exposes the global `fzstd` when loaded as a browser script.
 
-<!-- If you're going buildless but want ESM, import from Skypack -->
-<script type="module">
-  import * as fzstd from 'https://cdn.skypack.dev/fzstd@0.1.1?min';
-</script>
+### Output buffer
+
+If you know the decompressed size, supply an appropriately sized buffer.
+Concatenated frames are written consecutively into the same buffer.
+The returned value is the caller's buffer, including unused capacity.
+
+```js
+const buffer = new Uint8Array(expectedSize);
+decompress(compressed, buffer);
 ```
 
-If you are using Deno:
+### Streaming
+
 ```js
-// Don't use the ?dts Skypack flag; it isn't necessary for Deno support
-// The @deno-types comment adds TypeScript typings
-
-// @deno-types="https://cdn.skypack.dev/fzstd@0.1.1/lib/index.d.ts"
-import * as fzstd from 'https://cdn.skypack.dev/fzstd@0.1.1?min';
-```
-
-And use:
-```js
-// This is an ArrayBuffer of data
-const compressedBuf = await fetch('/compressedData.zst').then(
-  res => res.arrayBuffer()
-);
-// To use fzstd, you need a Uint8Array
-const compressed = new Uint8Array(compressedBuf);
-// Note that Node.js Buffers work just fine as well:
-// const massiveFile = require('fs').readFileSync('aMassiveFile.txt');
-
-const decompressed = fzstd.decompress(compressed);
-
-// Second argument is optional: custom output buffer
-const outBuf = new Uint8Array(100000);
-// IMPORTANT: fzstd will assume the buffer is sufficiently sized, so it
-// will yield corrupt data if the buffer is too small. It is highly
-// recommended to only specify this if you know the maximum output size.
-fzstd.decompress(compressed, outBuf);
-```
-
-You can also use data streams to minimize memory usage while decompressing.
-```js
-let outChunks = [];
-const stream = new fzstd.Decompress((chunk, isLast) => {
-  // Add to list of output chunks
-  outChunks.push(chunk);
-  // Log after all chunks decompressed
-  if (isLast) {
-    console.log('Output chunks:', outChunks);
-  }
+const decoder = new Decompress((chunk, final) => {
+  // Process each chunk; final indicates end of input.
 });
-
-// You can also attach the data handler separately if you don't want to
-// do so in the constructor.
-stream.ondata = (chunk, final) => { ... }
-
-// Since this is synchronous, all errors will be thrown by stream.push()
-stream.push(chunk1);
-stream.push(chunk2);
-...
-// Last chunk must have the second parameter true
-stream.push(chunkLast, true);
-
-// Alternatively, you can push every data chunk normally and push an empty
-// chunk at the end:
-// stream.push(chunkLast);
-// stream.push(new Uint8Array(0), true);
+decoder.push(chunk1);
+decoder.push(chunk2, true);
+// Alternatively, finish with decoder.push(new Uint8Array(0), true).
 ```
 
-## Considerations
-Unlike my Zlib implementation [`fflate`](https://github.com/101arrowz/fflate), WebAssembly ports of Zstandard are usually significantly (30-40%) faster than `fzstd`. For very large decompression payloads (>100 MB), you'll usually want to use a WebAssembly port instead. However, `fzstd` has a few advantages.
-- Most WebAssembly ports do not support streaming, so they allocate a large amount of memory that cannot be freed.
-- Some WASM ports cannot operate without being provided the decompressed size of the data in advance. `fzstd` decides how much memory to allocate from the frame headers.
-- `fzstd` is absolutely tiny: at **8kB minified and 3.8kB after gzipping**, it's much smaller than most WASM implementations.
+### Dictionaries
 
-Please note that unlike the reference implementation, `fzstd` only supports a maximum backreference distance of 2<sup>25</sup> bytes. If you need to decompress files with an "ultra" compression level (20 or greater) AND your files can be above 32MB decompressed, `fzstd` may fail to decompress properly. Consider using a WebAssembly port for files this large.
+The optional third parameter accepts either a Zstandard-formatted dictionary
+or raw dictionary bytes. Load a dictionary before pushing the first stream chunk.
+
+```js
+const output = decompress(compressed, undefined, dictionary);
+const decoder = new Decompress((chunk, final) => { /* consume */ });
+decoder.loadDictionary(dictionary);
+decoder.push(compressed, true);
+```
+
+The dictionary supplied must be the one used to encode the frame. A formatted
+dictionary ID mismatch is reported as `ZstdErrorCode.WrongDictionary`.
+
+## Limits
+
+- This package implements decompression. It does not compress data.
+- The accepted frame window is approximately 2 GiB. Memory, typed-array size, and frame limits still apply.
+- The decoder does not currently verify the optional Zstandard frame content checksum. Do not use decompression alone as an integrity or authenticity check.
+- Bound inputs and memory when processing untrusted data. Prefer a native or WASM implementation for workloads requiring stronger resource controls or very large windows.
+
+## Validation
+
+```sh
+npm ci
+npm run build
+npm test                        # native zstd CLI required
+npm run test:browser            # install browsers with npx playwright install
+npm run benchmark               # compare pinned upstream commit, requires its Git history
+```
+
+The CI also runs Bun and Deno tests and the large-frame and long-distance regression tests.
+See [tests/README.md](tests/README.md) for details.
+
+## Credits and upstream
+
+All original MIT copyright and license notices are retained. The integrated contributions are:
+
+| Upstream | Contributors | Change |
+| --- | --- | --- |
+| [#18](https://github.com/101arrowz/fzstd/pull/18) | @handlerug, @Shane98c | Dictionary support and dictionary history fixes |
+| [#21](https://github.com/101arrowz/fzstd/pull/21) | @rasmusfaber | Large compressed frames |
+| [#22](https://github.com/101arrowz/fzstd/pull/22) | @erseco | Long-distance backreferences and regressions |
+| [#23](https://github.com/101arrowz/fzstd/pull/23) | @erseco | Test CI |
+| [#24](https://github.com/101arrowz/fzstd/pull/24) | @spokodev | Sequence output bounds |
+| [#25](https://github.com/101arrowz/fzstd/pull/25) | @gwendall | Concatenated frames with an output buffer |
+| [#26](https://github.com/101arrowz/fzstd/issues/26) | @glasstiger | Byte-order-independent length tables and repeat offsets |
+
+Upstream contributions remain open for review independently. This fork is not an official release of the original project.

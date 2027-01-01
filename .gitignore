@@ -1,5 +1,6 @@
 node_modules/
 lib/
 esm/
-.DS_STORE
 umd/
+.DS_Store
+*.tgz

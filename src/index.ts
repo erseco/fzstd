@@ -82,7 +82,8 @@ export const ZstdErrorCode = {
   InvalidBlockType: 2,
   FSEAccuracyTooHigh: 3,
   DistanceTooFarBack: 4,
-  UnexpectedEOF: 5
+  UnexpectedEOF: 5,
+  WrongDictionary: 6
 } as const;
 
 type ZEC = (typeof ZstdErrorCode)[keyof typeof ZstdErrorCode];
@@ -94,7 +95,8 @@ const ec: Record<ZEC, string | undefined> = [
   'invalid block type',
   'FSE accuracy too high',
   'match distance too far back',
-  'unexpected EOF'
+  'unexpected EOF',
+  'wrong dictionary'
 ];
 
 /**
@@ -123,6 +125,27 @@ const rb = (d: Uint8Array, b: number, n: number) => {
 
 const b4 = (d: Uint8Array, b: number) => (d[b] | (d[b + 1] << 8) | (d[b + 2] << 16) | (d[b + 3] << 24)) >>> 0;
 
+// apply a dictionary to decompressor state
+const rdic = (dic: Uint8Array, st: DZstdState) => {
+  if (b4(dic, 0) == 0xec30a437) {
+    if (st.d && st.d !== b4(dic, 4)) err(6);
+    let bt = 8;
+    [bt, st.h] = rhu(dic, bt);
+    let mlt: FSEDT, olt: FSEDT, llt: FSEDT;
+    [bt, olt] = rfse(dic, bt, 8);
+    [bt, mlt] = rfse(dic, bt, 9);
+    [bt, llt] = rfse(dic, bt, 9);
+    st.t = [mlt, olt, llt];
+    st.o = new i32([b4(dic, bt), b4(dic, bt + 4), b4(dic, bt + 8)]);
+    if (bt + 12 > dic.length) err(6);
+    dic = dic.subarray(bt + 12);
+  } else if (st.d) err(6);
+  const wl = Math.max(dic.length, st.u ? Math.min(st.e, dic.length + st.u) : st.e);
+  st.w = new u8(wl);
+  st.w.set(dic, wl - dic.length);
+  st.e = wl;
+};
+
 // read Zstandard frame header
 const rzfh = (dat: Uint8Array, w?: Uint8Array | 1): number | DZstdState => {
   const n3 = dat[0] | (dat[1] << 8) | (dat[2] << 16);
@@ -137,7 +160,7 @@ const rzfh = (dat: Uint8Array, w?: Uint8Array | 1): number | DZstdState => {
     // dict bytes
     const db = df == 3 ? 4 : df;
     // dictionary id
-    const di = rb(dat, bt, db);
+    const di = rb(dat, bt, db) >>> 0;
     bt += db;
     // frame size bytes
     const fsb = fcf ? (1 << fcf) : ss;
@@ -152,7 +175,8 @@ const rzfh = (dat: Uint8Array, w?: Uint8Array | 1): number | DZstdState => {
     }
     if (ws > 2145386496) err(1);
     const buf = new u8((w == 1 ? (fss || ws) : w ? 0 : ws) + 12);
-    buf[0] = 1, buf[4] = 4, buf[8] = 8;
+    const ro = new i32(buf.buffer, 0, 3);
+    ro[0] = 1, ro[1] = 4, ro[2] = 8;
     return {
       b: bt + fsb,
       y: 0,
@@ -160,7 +184,7 @@ const rzfh = (dat: Uint8Array, w?: Uint8Array | 1): number | DZstdState => {
       d: di,
       w: (w && w != 1) ? w : buf.subarray(12),
       e: ws,
-      o: new i32(buf.buffer, 0, 3),
+      o: ro,
       u: fss,
       c: cc,
       m: Math.min(131072, ws)
@@ -182,7 +206,8 @@ const msb = (val: number) => {
 // read finite state entropy
 const rfse = (dat: Uint8Array, bt: number, mal: number): [number, FSEDT] => {
   // table pos
-  let tpos = (bt << 3) + 4;
+  // use multiplication, not <<, to avoid int32 overflow when bt >= 2^28
+  let tpos = bt * 8 + 4;
   // accuracy log
   const al = (dat[bt] & 15) + 5;
   if (al > mal) err(3);
@@ -201,7 +226,7 @@ const rfse = (dat: Uint8Array, bt: number, mal: number): [number, FSEDT] => {
   const nbits = new u8(buf, bb1 + sz);
   while (sym < 255 && probs > 0) {
     const bits = msb(probs + 1);
-    const cbt = tpos >> 3;
+    const cbt = Math.floor(tpos / 8);
     // mask
     const msk = (1 << (bits + 1)) - 1;
     let val = ((dat[cbt] | (dat[cbt + 1] << 8) | (dat[cbt + 2] << 16)) >> (tpos & 7)) & msk;
@@ -224,7 +249,7 @@ const rfse = (dat: Uint8Array, bt: number, mal: number): [number, FSEDT] => {
     if (!val) {
       do {
         // repeat byte
-        const rbt = tpos >> 3;
+        const rbt = Math.floor(tpos / 8);
         re = ((dat[rbt] | (dat[rbt + 1] << 8)) >> (tpos & 7)) & 3;
         tpos += 2;
         sym += re;
@@ -260,7 +285,7 @@ const rfse = (dat: Uint8Array, bt: number, mal: number): [number, FSEDT] => {
     const nb = nbits[i] = al - msb(ns);
     nstate[i] = (ns << nb) - sz;
   }
-  return [(tpos + 7) >> 3, {
+  return [Math.floor((tpos + 7) / 8), {
     b: al,
     s: syms,
     n: nbits,
@@ -285,7 +310,7 @@ const rhu = (dat: Uint8Array, bt: number): [number, HDT] => {
     // end byte, fse decode table
     const [ebt, fdt] = rfse(dat, bt + 1, 6);
     bt += hb;
-    const epos = ebt << 3;
+    const epos = ebt * 8;
     // last byte
     const lb = dat[bt];
     if (!lb) err(0);
@@ -293,16 +318,16 @@ const rhu = (dat: Uint8Array, bt: number): [number, HDT] => {
     let st1 = 0, st2 = 0, btr1 = fdt.b, btr2 = btr1;
     // fse pos
     // pre-increment to account for original deficit of 1
-    let fpos = (++bt << 3) - 8 + msb(lb);
+    let fpos = (++bt) * 8 - 8 + msb(lb);
     for (;;) {
       fpos -= btr1;
       if (fpos < epos) break;
-      let cbt = fpos >> 3;
+      let cbt = Math.floor(fpos / 8);
       st1 += ((dat[cbt] | (dat[cbt + 1] << 8)) >> (fpos & 7)) & ((1 << btr1) - 1);
       hw[++wc] = fdt.s[st1];
       fpos -= btr2;
       if (fpos < epos) break;
-      cbt = fpos >> 3;
+      cbt = Math.floor(fpos / 8);
       st2 += ((dat[cbt] | (dat[cbt + 1] << 8)) >> (fpos & 7)) & ((1 << btr2) - 1);
       hw[++wc] = fdt.s[st2];
       btr1 = fdt.n[st1];
@@ -394,17 +419,20 @@ const b2bl = (b: Uint8Array, s: number) => {
 };
 
 // literal length bits
-const llb = /*#__PURE__ */ new u8((/*#__PURE__ */ new i32([
-  0, 0, 0, 0, 16843009, 50528770, 134678020, 202050057, 269422093
-])).buffer, 0, 36);
+const llb = /*#__PURE__ */ new u8([
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+]);
 
 // literal length baseline
 const llbl = /*#__PURE__ */ b2bl(llb, 0);
 
 // match length bits
-const mlb = /*#__PURE__ */ new u8((/*#__PURE__ */ new i32([
-  0, 0, 0, 0, 0, 0, 0, 0, 16843009, 50528770, 117769220, 185207048, 252579084, 16
-])).buffer, 0, 53);
+const mlb = /*#__PURE__ */ new u8([
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+]);
 
 // match length baseline
 const mlbl = /*#__PURE__ */ b2bl(mlb, 3);
@@ -437,6 +465,18 @@ const dhu4 = (dat: Uint8Array, out: Uint8Array, hu: HDT) => {
 
 // read Zstandard block
 const rzb = (dat: Uint8Array, st: DZstdState, out?: Uint8Array) => {
+  // Keep hot sequence bit positions within int32 range. A block header's
+  // 21-bit size can extend up to 2 MiB beyond the start position.
+  // Rebase only when a compressed input position approaches 256 MiB.
+  if (st.b >= (1 << 28) - (1 << 21) - 3) {
+    const start = st.b;
+    st.b = 0;
+    try {
+      return rzb(dat.subarray(start), st, out);
+    } finally {
+      st.b += start;
+    }
+  }
   let bt = st.b;
   //    byte 0        block type
   const b0 = dat[bt], btype = (b0 >> 1) & 3;
@@ -448,6 +488,7 @@ const rzb = (dat: Uint8Array, st: DZstdState, out?: Uint8Array) => {
     if (bt >= dat.length) return;
     st.b = bt + 1;
     if (out) {
+      if (st.y + sz > out.length) err(0);
       fill(out, dat[bt], st.y, st.y += sz);
       return out;
     }
@@ -457,6 +498,7 @@ const rzb = (dat: Uint8Array, st: DZstdState, out?: Uint8Array) => {
   if (btype == 0) {
     st.b = ebt;
     if (out) {
+      if (st.y + sz > out.length) err(0);
       out.set(dat.subarray(bt, ebt), st.y);
       st.y += sz;
       return out;
@@ -541,9 +583,12 @@ const rzb = (dat: Uint8Array, st: DZstdState, out?: Uint8Array) => {
         const ofc = oct.s[ost];
         const obtr = oct.n[ost];
 
+        if (ofc > 30) err(4);
         cbt = (spos -= ofc) >> 3;
-        const ofp = 1 << ofc;
-        let off = ofp + (((dat[cbt] | (dat[cbt + 1] << 8) | (dat[cbt + 2] << 16) | (dat[cbt + 3] << 24)) >>> (spos & 7)) & (ofp - 1));
+        const sh = spos & 7, ofp = 1 << ofc, ofm = ofp - 1;
+        let off = ofp + (((dat[cbt] | (dat[cbt + 1] << 8) | (dat[cbt + 2] << 16) | (dat[cbt + 3] << 24)) >>> sh) & ofm);
+        // Four bytes only guarantee 25 bits; large offsets can need a fifth.
+        if (sh + ofc > 32) off += (dat[cbt + 4] << (32 - sh)) & ofm;
         cbt = (spos -= mlb[mlc]) >> 3;
         let ml = mlbl[mlc] + (((dat[cbt] | (dat[cbt + 1] << 8) | (dat[cbt + 2] << 16)) >> (spos & 7)) & ((1 << mlb[mlc]) - 1));
         cbt = (spos -= llb[llc]) >> 3;
@@ -569,6 +614,8 @@ const rzb = (dat: Uint8Array, st: DZstdState, out?: Uint8Array) => {
             st.o[0] = off;
           } else off = st.o[0];
         }
+        // decoded output must stay within the block buffer
+        if (oubt + ll + ml > buf.length) err(0);
         for (let i = 0; i < ll; ++i) {
           buf[oubt + i] = buf[spl + i];
         }
@@ -628,40 +675,52 @@ const cct = (bufs: Uint8Array[], ol: number) => {
  *            exactly enough memory to fit the decompressed data. If your
  *            data has multiple frames and you know the output size, specifying
  *            it will yield better performance.
+ * @param dic The dictionary buffer. May be a Zstandard-formatted dictionary
+ *            (as generated by zstd --train) or raw content.
  * @returns The decompressed data
  */
-export function decompress(dat: Uint8Array, buf?: Uint8Array) {
+export function decompress(dat: Uint8Array, buf?: Uint8Array, dic?: Uint8Array) {
   const bufs: Uint8Array[] = [], nb = +!buf as 0 | 1;
   let bt = 0, ol = 0;
   for (; dat.length;) {
-    const st = rzfh(dat, nb || buf);
+    const st = rzfh(dat, nb || buf.subarray(ol));
     if (typeof st == 'object') {
-      if (nb) {
-        buf = null;
-        if (st.w.length == st.u) {
-          bufs.push(buf = st.w);
-          ol += st.u;
+      if (st.d && !dic) err(6);
+      if (dic) rdic(dic, st);
+      // A dictionary needs independent history; never alias it with output.
+      let fo: Uint8Array = null;
+      if (!dic) {
+        if (nb) {
+          if (st.w.length == st.u) {
+            bufs.push(fo = st.w);
+            ol += st.u;
+          }
+        } else {
+          fo = st.w;
+          st.e = 0;
         }
-      } else {
-        bufs.push(buf);
-        st.e = 0;
       }
       for (; !st.l;) {
-        const blk = rzb(dat, st, buf);
+        const blk = rzb(dat, st, fo);
         if (!blk) err(5);
-        if (buf) st.e = st.y;
+        if (fo) st.e = st.y;
         else {
-          bufs.push(blk);
+          if (nb) bufs.push(blk);
+          else {
+            if (ol + blk.length > buf.length) err(0);
+            buf.set(blk, ol);
+          }
           ol += blk.length;
           cpw(st.w, 0, blk.length);
           st.w.set(blk, st.w.length - blk.length);
         }
       }
+      if (!nb && fo) ol += st.y;
       bt = st.b + (st.c * 4);
     } else bt = st;
     dat = dat.subarray(bt);
   }
-  return cct(bufs, ol);
+  return nb ? cct(bufs, ol) : buf;
 }
 
 /**
@@ -679,6 +738,7 @@ export class Decompress {
   private c: Uint8Array[];
   private l: number;
   private z: number;
+  private d: Uint8Array;
   /**
    * Creates a Zstandard decompressor
    * @param ondata The handler for stream data
@@ -688,6 +748,15 @@ export class Decompress {
     this.c = [];
     this.l = 0;
     this.z = 0;
+  }
+
+  /**
+   * Loads a dictionary
+   * @param dic The dictionary buffer. May be a Zstandard-formatted dictionary
+   *            (as generated by zstd --train) or raw content.
+   */
+  loadDictionary(dic: Uint8Array) {
+    this.d = dic;
   }
 
   /**
@@ -723,6 +792,8 @@ export class Decompress {
         this.l = 0;
       }
       if (typeof (this.s = rzfh(chunk)) == 'number') return this.push(chunk, final);
+      if (this.s.d && !this.d) err(6);
+      if (this.d) rdic(this.d, this.s);
     }
     if (typeof this.s != 'number') {
       if (ncs < (this.z || 3)) {

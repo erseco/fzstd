@@ -1,0 +1,90 @@
+name: Tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: oven-sh/setup-bun@v2
+      - run: sudo apt-get update && sudo apt-get install -y zstd
+      - run: npm ci
+      - run: npm run build
+      - run: FZSTD_SAVE_FIXTURES=/tmp/fzstd-fixtures.json npm test
+      - run: FZSTD_FIXTURES=/tmp/fzstd-fixtures.json bun tests/compatibility.mjs
+      - run: FZSTD_FIXTURES=/tmp/fzstd-fixtures.json deno run --allow-env --allow-read tests/compatibility.mjs
+      - run: deno test --no-check tests/simple_cases_test.ts tests/dos_malformed_sequences_test.ts
+      - run: bun test tests/streaming_regression_test.ts
+      - run: npm pack --dry-run --json
+
+  browsers:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: sudo apt-get update && sudo apt-get install -y zstd
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: npm run test:browser
+        env:
+          FZSTD_BROWSER: ${{ matrix.browser }}
+
+  large-frames:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: oven-sh/setup-bun@v2
+      - run: sudo apt-get update && sudo apt-get install -y zstd
+      - run: deno test --no-check --allow-run=zstd tests/large_frame_overflow_test.ts
+        timeout-minutes: 10
+      - run: FZSTD_BIG_TESTS=1 bun test tests/streaming_regression_test.ts
+        timeout-minutes: 10
+
+  big-endian:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: s390x
+      - run: sudo apt-get update && sudo apt-get install -y zstd
+      - run: npm ci
+      - run: npm run build
+      - run: FZSTD_SAVE_FIXTURES=/tmp/fzstd-fixtures.json npm test
+      - name: Run actual big-endian Node.js
+        run: |
+          docker run --rm --platform linux/s390x \
+            -v "$PWD:/work:ro" -v /tmp/fzstd-fixtures.json:/fixtures.json:ro \
+            -w /work -e FZSTD_FIXTURES=/fixtures.json debian:trixie-slim \
+            sh -c 'apt-get update -qq && apt-get install -y --no-install-recommends nodejs && node -e "if (require(\"os\").endianness() !== \"BE\") process.exit(1)" && node tests/compatibility.mjs'
+        timeout-minutes: 10
