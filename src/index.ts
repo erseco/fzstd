@@ -465,6 +465,18 @@ const dhu4 = (dat: Uint8Array, out: Uint8Array, hu: HDT) => {
 
 // read Zstandard block
 const rzb = (dat: Uint8Array, st: DZstdState, out?: Uint8Array) => {
+  // Keep hot sequence bit positions within int32 range. A block header's
+  // 21-bit size can extend up to 2 MiB beyond the start position.
+  // Rebase only when a compressed input position approaches 256 MiB.
+  if (st.b >= (1 << 28) - (1 << 21) - 3) {
+    const start = st.b;
+    st.b = 0;
+    try {
+      return rzb(dat.subarray(start), st, out);
+    } finally {
+      st.b += start;
+    }
+  }
   let bt = st.b;
   //    byte 0        block type
   const b0 = dat[bt], btype = (b0 >> 1) & 3;
@@ -557,11 +569,11 @@ const rzb = (dat: Uint8Array, st: DZstdState, out?: Uint8Array) => {
       const [mlt, oct, llt] = st.t = dts;
       const lb = dat[ebt - 1];
       if (!lb) err(0);
-      let spos = ebt * 8 - 8 + msb(lb) - llt.b, cbt = Math.floor(spos / 8), oubt = 0;
+      let spos = (ebt << 3) - 8 + msb(lb) - llt.b, cbt = spos >> 3, oubt = 0;
       let lst = ((dat[cbt] | (dat[cbt + 1] << 8)) >> (spos & 7)) & ((1 << llt.b) - 1);
-      cbt = Math.floor((spos -= oct.b) / 8);
+      cbt = (spos -= oct.b) >> 3;
       let ost = ((dat[cbt] | (dat[cbt + 1] << 8)) >> (spos & 7)) & ((1 << oct.b) - 1);
-      cbt = Math.floor((spos -= mlt.b) / 8);
+      cbt = (spos -= mlt.b) >> 3;
       let mst = ((dat[cbt] | (dat[cbt + 1] << 8)) >> (spos & 7)) & ((1 << mlt.b) - 1);
       for (++ns; --ns;) {
         const llc = llt.s[lst];
@@ -572,21 +584,21 @@ const rzb = (dat: Uint8Array, st: DZstdState, out?: Uint8Array) => {
         const obtr = oct.n[ost];
 
         if (ofc > 30) err(4);
-        cbt = Math.floor((spos -= ofc) / 8);
+        cbt = (spos -= ofc) >> 3;
         const sh = spos & 7, ofp = 1 << ofc, ofm = ofp - 1;
         let off = ofp + (((dat[cbt] | (dat[cbt + 1] << 8) | (dat[cbt + 2] << 16) | (dat[cbt + 3] << 24)) >>> sh) & ofm);
         // Four bytes only guarantee 25 bits; large offsets can need a fifth.
         if (sh + ofc > 32) off += (dat[cbt + 4] << (32 - sh)) & ofm;
-        cbt = Math.floor((spos -= mlb[mlc]) / 8);
+        cbt = (spos -= mlb[mlc]) >> 3;
         let ml = mlbl[mlc] + (((dat[cbt] | (dat[cbt + 1] << 8) | (dat[cbt + 2] << 16)) >> (spos & 7)) & ((1 << mlb[mlc]) - 1));
-        cbt = Math.floor((spos -= llb[llc]) / 8);
+        cbt = (spos -= llb[llc]) >> 3;
         const ll = llbl[llc] + (((dat[cbt] | (dat[cbt + 1] << 8) | (dat[cbt + 2] << 16)) >> (spos & 7)) & ((1 << llb[llc]) - 1));
 
-        cbt = Math.floor((spos -= lbtr) / 8);
+        cbt = (spos -= lbtr) >> 3;
         lst = llt.t[lst] + (((dat[cbt] | (dat[cbt + 1] << 8)) >> (spos & 7)) & ((1 << lbtr) - 1));
-        cbt = Math.floor((spos -= mbtr) / 8);
+        cbt = (spos -= mbtr) >> 3;
         mst = mlt.t[mst] + (((dat[cbt] | (dat[cbt + 1] << 8)) >> (spos & 7)) & ((1 << mbtr) - 1));
-        cbt = Math.floor((spos -= obtr) / 8);
+        cbt = (spos -= obtr) >> 3;
         ost = oct.t[ost] + (((dat[cbt] | (dat[cbt + 1] << 8)) >> (spos & 7)) & ((1 << obtr) - 1));
 
         if (off > 3) {

@@ -85,6 +85,6 @@ jobs:
         run: |
           docker run --rm --platform linux/s390x \
             -v "$PWD:/work:ro" -v /tmp/fzstd-fixtures.json:/fixtures.json:ro \
-            -w /work -e FZSTD_FIXTURES=/fixtures.json node:24-bookworm \
-            sh -c 'node -e "if (require(\"os\").endianness() !== \"BE\") process.exit(1)" && node tests/compatibility.mjs'
+            -w /work -e FZSTD_FIXTURES=/fixtures.json debian:trixie-slim \
+            sh -c 'apt-get update -qq && apt-get install -y --no-install-recommends nodejs && node -e "if (require(\"os\").endianness() !== \"BE\") process.exit(1)" && node tests/compatibility.mjs'
         timeout-minutes: 10

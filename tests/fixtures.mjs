@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -43,6 +43,24 @@ export const corpus = () => {
     assert.deepEqual(zstd(compressed, ['-d', '-D', dictPath]), raw);
     cases.push({ name: 'raw-dictionary', compressed, raw, dictionary });
     cases.push({ name: 'raw-dictionary-concatenated', compressed: Buffer.concat([compressed, compressed]), raw: Buffer.concat([raw, raw]), dictionary });
+    const samples = Array.from({ length: 60 }, (_, i) => {
+      const file = join(dir, 'sample-' + i);
+      const data = Array.from({ length: 38 }, (_, j) => JSON.stringify({
+        station: i % 23, metric: j % 8, label: 'Canary monitoring sample', measurement: i * 19 + j * 7
+      })).join('\n');
+      writeFileSync(file, data);
+      return file;
+    });
+    const trainedPath = join(dir, 'trained.dict');
+    execFileSync('zstd', ['--train', '-q', '--maxdict=1024', '--dictID=4000000000', '-o', trainedPath, ...samples]);
+    const trained = readFileSync(trainedPath);
+    assert.equal(trained.readUInt32LE(4), 4000000000);
+    const trainedRaw = Buffer.concat([readFileSync(samples[3]), readFileSync(samples[11]), readFileSync(samples[21])]);
+    const dataPath = join(dir, 'data');
+    writeFileSync(dataPath, trainedRaw);
+    const trainedCompressed = execFileSync('zstd', ['-q', '-3', '-c', '-D', trainedPath, dataPath]);
+    assert.deepEqual(zstd(trainedCompressed, ['-d', '-D', trainedPath]), trainedRaw);
+    cases.push({ name: 'trained-dictionary', compressed: trainedCompressed, raw: trainedRaw, dictionary: trained });
   } finally { rmSync(dir, { recursive: true, force: true }); }
   return cases.map(({name,compressed,raw,dictionary}) => ({
     name, compressed: compressed.toString('base64'), raw: raw.toString('base64'),

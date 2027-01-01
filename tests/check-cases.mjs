@@ -13,6 +13,16 @@ export function checkCases(decoder, cases) {
     const actual = decoder.decompress(input, out, dictionary);
     if (actual !== out) throw Error(c.name + ': output buffer identity');
     eq(out, expected, c.name + '/buffer'); passed++;
+    if (c.name === 'trained-dictionary') {
+      const wrong = dictionary.slice(); wrong[4] ^= 1;
+      for (const bad of [undefined, wrong]) {
+        let rejected = false;
+        try { decoder.decompress(input, undefined, bad); }
+        catch (e) { rejected = e.code === decoder.ZstdErrorCode.WrongDictionary; }
+        if (!rejected) throw Error(c.name + ': missing or incorrect dictionary accepted');
+        passed++;
+      }
+    }
     // Use fixed-size input chunks to cover both split headers and split blocks.
     for (const size of [17, 4096, 65536]) {
       const output = new Uint8Array(expected.length);
